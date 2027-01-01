@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Daily run on main, so breakage from upstream image changes shows up even
+  # when nothing is pushed.
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -14,8 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
-  HADOLINT_IMAGE: hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+  TOOLS: .github/tools/compose.yaml
 
 jobs:
   lint:
@@ -28,16 +31,25 @@ jobs:
 
       - name: shellcheck
         run: >-
-          docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" -x
+          docker compose -f "$TOOLS" run --rm -v "$PWD:/mnt:ro" -w /mnt shellcheck -x
           setup.sh teardown.sh exec.sh scripts/common.sh subdocker-1/run-commands.sh
 
       - name: hadolint
-        run: docker run --rm -i -v "$PWD/.hadolint.yaml:/.config/hadolint.yaml:ro" "$HADOLINT_IMAGE" < subdocker-1/Dockerfile
+        run: |
+          for dockerfile in subdocker-1/Dockerfile subdocker-2/Dockerfile; do
+            echo "$dockerfile"
+            docker compose -f "$TOOLS" run --rm -T \
+              -v "$PWD/.hadolint.yaml:/.config/hadolint.yaml:ro" hadolint < "$dockerfile"
+          done
+
+      - name: actionlint
+        run: docker compose -f "$TOOLS" run --rm -v "$PWD:/repo:ro" -w /repo actionlint -color
 
       - name: Validate compose files
         run: |
           docker compose -f compose.yaml config --quiet
           docker compose -f stack/compose.yaml config --quiet
+          docker compose -f "$TOOLS" config --quiet
 
   e2e:
     needs: lint
@@ -77,10 +89,11 @@ jobs:
             exit 1
           fi
 
-      - name: subdocker-1 ran its startup commands as a non-root user
+      - name: Containers run as non-root users
         run: |
           ./exec.sh subdocker-1 cat /data/runs.log
           test "$(./exec.sh subdocker-1 id -u)" = 10001
+          test "$(./exec.sh subdocker-2 id -u)" = 101
 
       - name: Data survives a teardown
         run: |
@@ -88,6 +101,9 @@ jobs:
           ./setup.sh
           runs="$(./exec.sh subdocker-1 sh -c 'wc -l < /data/runs.log')"
           test "$runs" -ge 2
+
+      - name: A clean rebuild works
+        run: ./setup.sh --rebuild
 
       - name: Logs
         if: failure()
@@ -98,3 +114,57 @@ jobs:
       - name: Tear down
         if: always()
         run: ./teardown.sh --volumes
+
+  # Merges Dependabot pull requests once lint and e2e pass, when every updated
+  # dependency is a minor or patch update, a digest-only update, or a new
+  # Debian-style date tag (trixie-20261104-slim to trixie-20261218-slim).
+  # Anything else, including major versions and updates it cannot classify,
+  # stays open for a person to review. No repository code runs in this job.
+  dependabot-merge:
+    needs: [lint, e2e]
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # start CI and the image scan on main after merging
+      contents: write # merge the pull request
+      pull-requests: write # merge the pull request
+    steps:
+      - name: Read Dependabot metadata
+        id: meta
+        # Also checks that every commit on the branch was made by Dependabot.
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Merge if eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEPENDENCIES: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          jq -r '.[] | "\(.dependencyName): \(.prevVersion) -> \(.newVersion) (\(if (.updateType // "") == "" then "no update type" else .updateType end))"' <<<"$DEPENDENCIES" || true
+
+          # 8-digit runs are build dates, so a tag that differs only in its
+          # date is the same release line.
+          if ! jq -e '
+            length > 0 and all(.[];
+              .updateType == "version-update:semver-minor"
+              or .updateType == "version-update:semver-patch"
+              or (.prevVersion != "" and .newVersion != ""
+                  and (.prevVersion | gsub("[0-9]{8}"; "DATE"))
+                      == (.newVersion | gsub("[0-9]{8}"; "DATE"))))
+          ' <<<"$DEPENDENCIES" >/dev/null; then
+            echo "::notice::Not merged automatically. Review and merge ${PR_URL} by hand."
+            exit 0
+          fi
+
+          # Refuses to merge if the branch moved after these checks ran.
+          gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA"
+          # Pushes made with this token do not start workflows, so run CI and
+          # the image scan on main explicitly.
+          gh workflow run ci.yml --ref main
+          gh workflow run security.yml --ref main

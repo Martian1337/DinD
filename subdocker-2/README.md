@@ -1,16 +1,22 @@
 # subdocker-2
 
-nginx running from a pre-built Docker Hub image inside the Docker-in-Docker
-daemon. Nothing is built here. This directory holds the config and content,
-mounted read-only into the container.
+nginx running inside the Docker-in-Docker daemon. The config and content in
+this directory are mounted read-only into the container.
 
 ## Image
 
-[`nginxinc/nginx-unprivileged`](https://hub.docker.com/r/nginxinc/nginx-unprivileged),
-pinned by tag and digest in `stack/compose.yaml`. The official nginx build,
-running as a non-root user (uid 101) on port 8080.
+Built from the local `Dockerfile`, which starts from
+[`nginxinc/nginx-unprivileged`](https://hub.docker.com/r/nginxinc/nginx-unprivileged)
+(the official nginx build, running as the non-root user uid 101 on port 8080),
+pinned by tag and digest. The only change is `apk upgrade`, which installs
+Alpine security fixes released since that image was published. Run
+`./setup.sh --rebuild` to pick up newer ones.
 
 ## Files
+
+- `Dockerfile`: the base image plus the security fix step.
+- `.dockerignore`: keeps everything else out of the build, since nothing is
+  copied into the image.
 
 - `nginx/default.conf`: server config. Serves `html/`, answers `/healthz` for
   the health check, allows only `GET` and `HEAD`, refuses dotfiles, and hides

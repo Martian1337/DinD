@@ -21,8 +21,10 @@ If the fetch fails, the script exits non-zero, the container restarts, and
 
 ## Files
 
-- `Dockerfile`: Debian trixie slim, pinned by digest, with `curl` and
-  `ca-certificates`. Runs as the unprivileged user `app` (uid 10001).
+- `Dockerfile`: Debian trixie slim, pinned by digest, with pending Debian
+  security fixes applied and `curl` and `ca-certificates` installed. Runs as
+  the unprivileged user `app` (uid 10001). Run `./setup.sh --rebuild` to pick
+  up newer security fixes.
 - `run-commands.sh`: the startup script.
 - `.dockerignore`: limits the build context to `run-commands.sh`.
 
