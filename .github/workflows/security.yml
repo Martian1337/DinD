@@ -1,0 +1,110 @@
+name: Security scan
+
+# Scans every image the project runs for HIGH and CRITICAL vulnerabilities
+# that have a fix available. Results go to the job summary and, outside pull
+# requests, to the repository's code scanning alerts.
+#
+# Images built here (subdocker-1, subdocker-2) fail the job on any finding,
+# because their Dockerfiles apply OS security fixes at build time. Pulled
+# images only report findings: the fix is a newer upstream image, which
+# Dependabot proposes.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TOOLS: .github/tools/compose.yaml
+
+jobs:
+  image:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { service: dind, file: compose.yaml, build: false }
+          - { service: socket-proxy, file: stack/compose.yaml, build: false }
+          - { service: traefik, file: stack/compose.yaml, build: false }
+          - { service: subdocker-1, file: stack/compose.yaml, build: true }
+          - { service: subdocker-2, file: stack/compose.yaml, build: true }
+    env:
+      SERVICE: ${{ matrix.service }}
+      STACK_FILE: ${{ matrix.file }}
+      BUILD: ${{ matrix.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build or pull the image
+        run: |
+          image="$(docker compose -f "$STACK_FILE" config --format json | jq -er --arg s "$SERVICE" '.services[$s].image')"
+          # The value goes into GITHUB_ENV, so allow only image reference characters.
+          if [[ ! "$image" =~ ^[A-Za-z0-9._/:@-]+$ ]]; then
+            echo "::error::Unexpected image reference for ${SERVICE}"
+            exit 1
+          fi
+          if [[ "$BUILD" == true ]]; then
+            docker compose -f "$STACK_FILE" build --pull "$SERVICE"
+          else
+            docker pull "$image"
+          fi
+          mkdir -p "$RUNNER_TEMP/scan"
+          docker save -o "$RUNNER_TEMP/scan/$SERVICE.tar" "$image"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Scan
+        run: |
+          trivy() {
+            docker compose -f "$TOOLS" run --rm -u "$(id -u):$(id -g)" \
+              -v "$RUNNER_TEMP/scan:/scan" trivy "$@"
+          }
+          trivy image --input "/scan/$SERVICE.tar" --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json --output /scan/report.json
+          trivy convert --format sarif --output /scan/report.sarif /scan/report.json
+          {
+            echo "### ${SERVICE}"
+            echo
+            echo "\`${IMAGE}\`"
+            echo
+            echo '```'
+            trivy convert --format table /scan/report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload to code scanning
+        if: github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/scan/report.sarif
+          category: trivy-${{ matrix.service }}
+
+      - name: Check findings
+        run: |
+          count="$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$RUNNER_TEMP/scan/report.json")"
+          if [[ "$count" -eq 0 ]]; then
+            echo "No fixable HIGH or CRITICAL vulnerabilities in ${IMAGE}"
+          elif [[ "$BUILD" == true ]]; then
+            echo "::error::${count} fixable HIGH or CRITICAL vulnerabilities in ${IMAGE}. Check the base image and the upgrade step in its Dockerfile."
+            exit 1
+          else
+            echo "::warning::${count} fixable HIGH or CRITICAL vulnerabilities in ${IMAGE}. Fixing them needs a newer upstream image."
+          fi

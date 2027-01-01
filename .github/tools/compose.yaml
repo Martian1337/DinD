@@ -1,0 +1,38 @@
+# Pinned images for the CI lint and scan tools. They live here, not in the
+# workflows, so Dependabot's docker-compose updater keeps them current.
+# Used with: docker compose -f .github/tools/compose.yaml run --rm <tool> ...
+
+name: ci-tools
+
+x-tool: &tool
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  shellcheck:
+    <<: *tool
+    image: koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+
+  hadolint:
+    <<: *tool
+    image: hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+
+  actionlint:
+    <<: *tool
+    image: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  # Needs network access to download its vulnerability database and to pull
+  # remote images. Writes reports and its cache to the mounted /scan.
+  trivy:
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TRIVY_CACHE_DIR: /scan/.cache
+      TRIVY_NO_PROGRESS: "true"
+    working_dir: /scan
+    tmpfs:
+      - /tmp

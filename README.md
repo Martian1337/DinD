@@ -20,6 +20,7 @@ networks fit together without touching anything else you run in Docker.
 - [How it works](#how-it-works)
 - [Adding your own container](#adding-your-own-container)
 - [Security](#security)
+- [Updates and security fixes](#updates-and-security-fixes)
 - [Reference](#reference)
 
 ## New to Docker? Start here
@@ -268,8 +269,8 @@ go further.
    `/workspace`.
 2. It waits until the Docker daemon inside `dind` answers.
 3. It runs `docker compose` **inside** `dind` using
-   [`stack/compose.yaml`](stack/compose.yaml), which builds `subdocker-1` and
-   starts all four inner containers.
+   [`stack/compose.yaml`](stack/compose.yaml), which builds the `subdocker-1`
+   and `subdocker-2` images and starts all four inner containers.
 4. It waits until every container passes its health check, then prints the
    address.
 
@@ -310,9 +311,10 @@ Data is kept in two volumes. Both survive `./teardown.sh` and are deleted by
 
 1. Create a folder next to the others, for example `subdocker-3/`. Put a
    `Dockerfile` in it, or the config files for an existing image.
-2. Add a service to `stack/compose.yaml`. Copy `subdocker-1` (built from a
-   `Dockerfile`) or `subdocker-2` (pre-built image) as a starting point, and
-   keep the `<<: *hardening` line. Paths are relative to the `stack/` folder.
+2. Add a service to `stack/compose.yaml`. Copy `subdocker-1` (its own image,
+   with a script copied in) or `subdocker-2` (an existing image, with config
+   files mounted from its folder) as a starting point, and keep the
+   `<<: *hardening` line. Paths are relative to the `stack/` folder.
 3. To make it reachable in the browser, add it to the `web-backend` network and
    copy the Traefik labels from `subdocker-2`. Give it its own rule, such as
    ``PathPrefix(`/app3`)``, so it does not clash with subdocker-2's catch-all
@@ -356,7 +358,9 @@ What the project does to reduce risk:
   `Permissions-Policy`). nginx only accepts `GET` and `HEAD` requests, hides
   its version, and refuses to serve hidden files.
 - Every image is pinned to an exact version and digest, and GitHub Actions are
-  pinned to exact commits. Dependabot proposes updates weekly.
+  pinned to exact commits. See
+  [Updates and security fixes](#updates-and-security-fixes) for how they are
+  kept current.
 - `subdocker-1` only fetches `https://` URLs and refuses redirects to plain
   `http://`.
 
@@ -374,6 +378,61 @@ The dashboard is off because it has no login by default. To enable it, add
 router that uses Traefik's `basicAuth` or `forwardAuth` middleware. Never use
 `--api.insecure=true`.
 
+## Updates and security fixes
+
+Every image and GitHub Action in this project is pinned to an exact version,
+so nothing changes unless a commit changes it. Keeping those pins current is
+automated:
+
+- **Dependabot** checks for new image versions every day and for new GitHub
+  Actions every Monday, then opens pull requests for them. It waits 3
+  days after an image is released (7 days for Actions) before proposing it, so
+  a broken or tampered release has time to be noticed and pulled.
+- **CI tests every update** by starting the whole stack and checking it. If CI
+  passes and the update stays on the same release line (Traefik 3.8.2 to
+  3.8.3, or a newer Debian trixie image), it is merged automatically. A new
+  major version, such as Traefik 3 to 4, stays open so a person can read the
+  release notes first.
+- **Image scanning.** The [Security scan](.github/workflows/security.yml)
+  workflow checks every image with [Trivy](https://trivy.dev) each day and on
+  every pull request. It looks for HIGH and CRITICAL vulnerabilities that
+  already have a fix. Results are in the workflow's summary and in the
+  repository's **Security** tab under **Code scanning**.
+- **Security fixes inside the images.** Image publishers do not always
+  rebuild right away when Debian or Alpine release a fix. The `subdocker-1`
+  and `subdocker-2` Dockerfiles install those fixes when the image is built,
+  and the scan fails if either image still has one missing. For the images
+  this project does not build (`dind`, `traefik`, `socket-proxy`), the fix is
+  a newer upstream image, which Dependabot proposes.
+
+### Updating your copy
+
+```bash
+git pull
+./setup.sh --rebuild
+```
+
+`git pull` brings in the new version pins. `./setup.sh --rebuild` rebuilds the
+local images from scratch, which also installs the latest Debian and Alpine
+security fixes. A plain `./setup.sh` reuses images it built earlier, so run
+`--rebuild` every week or two even when `git pull` brings nothing new. Your data
+is kept.
+
+### Repository settings
+
+Whoever owns the repository on GitHub (including a fork) should turn these on
+in its **Settings**:
+
+- **Advanced Security**: Dependabot alerts and Dependabot security updates.
+  GitHub's advisory database covers GitHub Actions but not container images,
+  so images rely on the daily scan above.
+- **Advanced Security**: Private vulnerability reporting, so people can
+  report problems as described in [SECURITY.md](SECURITY.md).
+
+The merge job uses the workflow's own token. If a branch rule on `main`
+requires an approving review, it cannot merge, and you will need to approve
+and merge Dependabot's pull requests yourself.
+
 ## Reference
 
 ### Scripts
@@ -381,6 +440,7 @@ router that uses Traefik's `basicAuth` or `forwardAuth` middleware. Never use
 | Command | What it does |
 | ------- | ------------ |
 | `./setup.sh` | Start `dind`, build and start the inner containers, wait until healthy. Safe to run again. |
+| `./setup.sh --rebuild` | Same, but rebuild the local images from scratch first to pick up the latest security fixes. |
 | `./teardown.sh` | Stop and remove all containers. Keeps images and data. |
 | `./teardown.sh --volumes` | Same, and also delete all images and data. |
 | `./exec.sh <name>` | Open a shell in an inner container. |
@@ -400,13 +460,14 @@ For example `ps`, `logs -f`, or `restart subdocker-2`.
 compose.yaml          starts the dind container on your computer
 stack/compose.yaml    the four containers that run inside dind
 subdocker-1/          Dockerfile and startup script for subdocker-1
-subdocker-2/          nginx config and web page for subdocker-2
+subdocker-2/          Dockerfile, nginx config, and web page for subdocker-2
 setup.sh              start everything
 teardown.sh           stop everything, optionally delete data
 exec.sh               run a command or shell in an inner container
 scripts/common.sh     shared code used by the scripts
 .env.example          example settings; copy to .env
-.github/              automated checks and dependency updates
+.github/              CI, image scanning, and Dependabot settings
+SECURITY.md           how to report a vulnerability
 ```
 
 ### Requirements summary

@@ -1,18 +1,42 @@
+# Dependabot keeps every pinned version and digest in this repo current.
+# Minor, patch, and digest-only updates that pass CI are merged by the
+# dependabot-merge job in .github/workflows/ci.yml. Major updates stay open
+# for manual review.
+#
+# cooldown: wait this many days after an upstream release before proposing
+# it, so a bad or compromised release has time to be caught and pulled.
+
 version: 2
 updates:
+  # Actions run with repository tokens, so they get the longer cooldown.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        update-types: [minor, patch]
 
+  # Base images in Dockerfiles.
   - package-ecosystem: docker
-    directory: /subdocker-1
+    directories:
+      - /subdocker-1
+      - /subdocker-2
     schedule:
-      interval: weekly
+      interval: daily
+    cooldown:
+      default-days: 3
 
+  # Images in compose files: the dind daemon, the inner stack, and CI tools.
   - package-ecosystem: docker-compose
     directories:
       - /
       - /stack
+      - /.github/tools
     schedule:
-      interval: weekly
+      interval: daily
+    cooldown:
+      default-days: 3
