@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOOLS: .github/tools/compose.yaml
+  TOOLS: ci/compose.yaml
 
 jobs:
   lint:

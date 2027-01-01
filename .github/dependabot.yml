@@ -35,7 +35,7 @@ updates:
     directories:
       - /
       - /stack
-      - /.github/tools
+      - /ci
     schedule:
       interval: daily
     cooldown:

@@ -1,6 +1,7 @@
 # Pinned images for the CI lint and scan tools. They live here, not in the
-# workflows, so Dependabot's docker-compose updater keeps them current.
-# Used with: docker compose -f .github/tools/compose.yaml run --rm <tool> ...
+# workflows or under .github/, because Dependabot's docker-compose updater can
+# only change them here.
+# Used with: docker compose -f ci/compose.yaml run --rm <tool> ...
 
 name: ci-tools
 

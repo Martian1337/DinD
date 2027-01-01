@@ -467,6 +467,7 @@ exec.sh               run a command or shell in an inner container
 scripts/common.sh     shared code used by the scripts
 .env.example          example settings; copy to .env
 .github/              CI, image scanning, and Dependabot settings
+ci/compose.yaml       pinned images for the lint and scan tools used by CI
 SECURITY.md           how to report a vulnerability
 ```
 
